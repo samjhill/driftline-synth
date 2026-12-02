@@ -1,156 +1,119 @@
 #!/usr/bin/env bash
-# Recovery install — run on the Pi after manual SSH (no cloud-init, no Mac rootfs surgery).
-# Usage: cd ~/pi-ambient-synth && ./scripts/install_recovery_mode.sh
+# Install the headless FluidSynth instrument on Raspberry Pi OS.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$ROOT"
-
-# shellcheck source=scripts/lib/pi_install_user.sh
-source "$ROOT/scripts/lib/pi_install_user.sh"
-# shellcheck source=scripts/lib/recovery_disable_legacy.sh
 source "$ROOT/scripts/lib/recovery_disable_legacy.sh"
 
-if [[ "$(uname -s)" != "Linux" ]]; then
-  echo "ERROR: run this script on the Raspberry Pi (Linux), not macOS." >&2
+if [[ "$(uname -s)" != Linux ]]; then
+  echo "Run this installer on the Raspberry Pi." >&2
   exit 1
 fi
 
-PI_USER="$(pi_install_user)"
-INSTALL_DIR="${INSTALL_DIR:-$(pi_install_dir)}"
-if [[ "$ROOT" != "$INSTALL_DIR" ]] && [[ -d "$INSTALL_DIR" ]]; then
-  echo "NOTE: using INSTALL_DIR=$INSTALL_DIR (run from clone: $ROOT)"
+monitor=0
+case "${1:-}" in
+  "") ;;
+  --with-monitor) monitor=1 ;;
+  *) echo "Usage: $0 [--with-monitor]" >&2; exit 2 ;;
+esac
+PI_USER="${PI_USER:-${SUDO_USER:-$(id -un)}}"
+if [[ "$PI_USER" == root ]] || ! id -u "$PI_USER" >/dev/null 2>&1; then
+  echo "Run from your regular Pi user account, or set PI_USER to that account." >&2
+  exit 1
 fi
-
-export DEBIAN_FRONTEND=noninteractive
-APT_OPTS=(
-  -o Dpkg::Options::="--force-confdef"
-  -o Dpkg::Options::="--force-confold"
-)
-
-echo "=============================================="
-echo " Pi Ambient Synth — RECOVERY install"
-echo " User: $PI_USER  Dir: $ROOT"
-echo "=============================================="
-
 if [[ "$(id -u)" -ne 0 ]]; then
-  echo "Re-running with sudo..."
-  exec sudo INSTALL_DIR="$ROOT" PI_USER="$PI_USER" bash "$ROOT/scripts/install_recovery_mode.sh"
+  exec sudo PI_USER="$PI_USER" bash "$ROOT/scripts/install_recovery_mode.sh" "$@"
 fi
 
-recovery_disable_legacy_units
+pi_home="$(getent passwd "$PI_USER" | cut -d: -f6)"
+midi_unit=pi-ambient-synth-midi.service
+monitor_unit=pi-ambient-synth-monitor.service
+config_path=/etc/pi-ambient-synth/recovery.yaml
+marker_dir=/var/lib/pi-ambient-synth
+export DEBIAN_FRONTEND=noninteractive
 
-if [[ -f "$ROOT/scripts/lib_disable_ghostroll.sh" ]]; then
-  # shellcheck source=scripts/lib_disable_ghostroll.sh
-  source "$ROOT/scripts/lib_disable_ghostroll.sh"
-  disable_ghostroll_autostart || true
-fi
-
-echo "==> Apt packages (recovery list only)..."
+echo "==> Installing recovery dependencies for $PI_USER"
 apt-get update -qq
-mapfile -t _pkgs < <(grep -v '^#' "$ROOT/deploy/pi-recovery-apt.list" | grep -v '^[[:space:]]*$' || true)
-apt-get install -y "${APT_OPTS[@]}" "${_pkgs[@]}"
+mapfile -t packages < <(sed -e '/^[[:space:]]*#/d' -e '/^[[:space:]]*$/d' "$ROOT/deploy/pi-recovery-apt.list")
+apt-get install -y --no-install-recommends \
+  -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "${packages[@]}"
+sudo -Hu "$PI_USER" python3 -m venv "$ROOT/.venv"
+sudo -Hu "$PI_USER" "$ROOT/.venv/bin/python" -m pip install -q -r "$ROOT/requirements-recovery.txt"
 
-if [[ -x "$ROOT/scripts/setup_pi_audio.sh" ]]; then
-  echo "==> Headphone ALSA setup..."
-  INSTALL_DIR="$ROOT" bash "$ROOT/scripts/setup_pi_audio.sh" || echo "WARN: setup_pi_audio.sh failed"
+echo "==> Configuring recovery services"
+recovery_disable_legacy_units
+# The distribution's login-session daemon would start a second FluidSynth.
+systemctl --global mask fluidsynth.service
+user_runtime="/run/user/$(id -u "$PI_USER")"
+if [[ -S "$user_runtime/bus" ]]; then
+  sudo -Hu "$PI_USER" env XDG_RUNTIME_DIR="$user_runtime" systemctl --user daemon-reload
+  sudo -Hu "$PI_USER" env XDG_RUNTIME_DIR="$user_runtime" systemctl --user stop fluidsynth.service
 fi
+install -d -m 0755 /etc/pi-ambient-synth
+install -d -m 0755 -o "$PI_USER" "$ROOT/state" "$marker_dir"
+usermod -aG audio "$PI_USER"
 
-echo "==> Python venv..."
-if [[ ! -x "$ROOT/.venv/bin/python" ]]; then
-  sudo -u "$PI_USER" python3 -m venv "$ROOT/.venv"
+if [[ ! -f "$config_path" ]]; then
+  install -m 0644 "$ROOT/deploy/recovery.yaml" "$config_path"
 fi
-sudo -u "$PI_USER" "$ROOT/.venv/bin/pip" install -q --upgrade pip
-sudo -u "$PI_USER" "$ROOT/.venv/bin/pip" install -q -r "$ROOT/requirements-recovery.txt"
+install -m 0644 "$ROOT/deploy/pi-audio-mode-fluidsynth.conf" /etc/pi-ambient-synth/audio-mode.conf
+printf 'PI_USER=%q\nINSTALL_DIR=%q\n' "$PI_USER" "$ROOT" >/etc/pi-ambient-synth/install.env
+printf '%s\n' "$PI_USER" >/etc/pi-ambient-synth/reseed-user
+install -D -m 0755 "$ROOT/scripts/pi_recovery_button_reseed.sh" /usr/local/libexec/pi-ambient-synth/reseed
 
-echo "==> Recovery config (e-ink off, PiSugar reseed on)..."
-sudo -u "$PI_USER" env HOME="/home/$PI_USER" "$ROOT/.venv/bin/python" -c "
-from pathlib import Path
-import yaml
-p = Path('$ROOT/config/default.yaml')
-data = yaml.safe_load(p.read_text())
-data.setdefault('eink', {})['enabled'] = False
-data['eink']['update_on_reseed'] = False
-data.setdefault('pisugar', {})['enabled'] = True
-data['pisugar']['reseed_on_button'] = True
-data['pisugar']['show_on_display'] = False
-data.setdefault('audio', {})['backend'] = 'fluidsynth'
-p.write_text(yaml.dump(data, default_flow_style=False, sort_keys=False))
-print('    config/default.yaml: eink off, pisugar reseed on, audio=fluidsynth')
-"
+# systemd escaping for paths in quoted settings and ExecStart arguments.
+quote_unit() {
+  local value="$1"
+  value="${value//\\/\\\\}"
+  value="${value//\"/\\\"}"
+  value="${value//%/%%}"
+  printf '"%s"' "$value"
+}
 
-mkdir -p "$ROOT/state"
-chown -R "$PI_USER:$PI_USER" "$ROOT/state" "$ROOT/.venv" 2>/dev/null || true
-
-mkdir -p /var/lib/pi-ambient-synth /etc/pi-ambient-synth
-chown "$PI_USER:$PI_USER" /var/lib/pi-ambient-synth
-chmod 775 /var/lib/pi-ambient-synth
-
-if [[ -f "$ROOT/deploy/pi-audio-mode-fluidsynth.conf" ]]; then
-  cp "$ROOT/deploy/pi-audio-mode-fluidsynth.conf" /etc/pi-ambient-synth/audio-mode.conf
-else
-  echo "AUDIO_MODE=fluidsynth" >/etc/pi-ambient-synth/audio-mode.conf
-fi
-PI_USER="$PI_USER" INSTALL_DIR="$ROOT" pi_write_install_env
-
-usermod -aG audio,dialout,adm "$PI_USER" 2>/dev/null || usermod -aG audio,dialout "$PI_USER" 2>/dev/null || true
-
-echo "==> Recovery systemd (midi + monitor only)..."
-cp "$ROOT/systemd/pi-ambient-synth-midi.service" /etc/systemd/system/
-cp "$ROOT/systemd/pi-ambient-synth-monitor.service" /etc/systemd/system/
-
-mkdir -p /etc/systemd/system/pi-ambient-synth-midi.service.d \
-  /etc/systemd/system/pi-ambient-synth-monitor.service.d
-rm -f /etc/systemd/system/pi-ambient-synth-midi.service.d/*.conf \
-  /etc/systemd/system/pi-ambient-synth-monitor.service.d/*.conf 2>/dev/null || true
-
-tee /etc/systemd/system/pi-ambient-synth-midi.service.d/recovery.conf >/dev/null <<EOF
-[Unit]
-Conflicts=supercollider.service pi-flues-synth.service
-After=sound.target
-
+install_unit() {
+  local unit="$1" entrypoint="$2" dropin="/etc/systemd/system/$1.d"
+  systemctl unmask "$unit"
+  install -m 0644 "$ROOT/systemd/$unit" /etc/systemd/system/
+  install -d "$dropin"
+  cat >"$dropin/recovery.conf" <<UNIT
 [Service]
 User=$PI_USER
-Group=$PI_USER
-WorkingDirectory=$ROOT
-Environment=HOME=/home/$PI_USER
+Group=$(id -gn "$PI_USER")
+WorkingDirectory=${ROOT//%/%%}
+Environment=$(quote_unit "HOME=$pi_home")
+Environment=PI_AMBIENT_CONFIG=$config_path
+Environment=PI_RECOVERY_MODE=1
+ExecStart=
+ExecStart=:$(quote_unit "$ROOT/.venv/bin/python") $(quote_unit "$ROOT/$entrypoint")
+UNIT
+}
+
+install_unit "$midi_unit" scripts/pi_midi_bridge.py
+cat >>"/etc/systemd/system/$midi_unit.d/recovery.conf" <<'UNIT'
 Environment=PI_MIDI_BACKEND=fluidsynth
 Environment=PI_DIRECT_ALSA_KEYS=0
-Environment=PI_RECOVERY_MODE=1
-EOF
+Environment=PI_MIDI_MAIN_THREAD=1
+RestartSec=10
 
-if [[ -f "$ROOT/deploy/systemd/pi-ambient-synth-midi.fluidsynth.conf" ]]; then
-  cp "$ROOT/deploy/systemd/pi-ambient-synth-midi.fluidsynth.conf" \
-    /etc/systemd/system/pi-ambient-synth-midi.service.d/fluidsynth.conf
+[Unit]
+StartLimitIntervalSec=0
+UNIT
+
+install_unit "$monitor_unit" src/monitor_server.py
+systemctl daemon-reload
+if (( monitor )); then
+  systemctl enable "$monitor_unit"
+  systemctl restart "$monitor_unit"
+else
+  systemctl disable --now "$monitor_unit"
+fi
+systemctl enable "$midi_unit"
+systemctl restart "$midi_unit"
+
+if systemctl is-active --quiet pisugar-server; then
+  bash "$ROOT/scripts/setup_recovery_pisugar_button.sh"
+else
+  echo "PiSugar Power Manager is absent. Install it and register the button as described in RECOVERY.md."
 fi
 
-tee /etc/systemd/system/pi-ambient-synth-monitor.service.d/recovery.conf >/dev/null <<EOF
-[Service]
-User=$PI_USER
-Group=$PI_USER
-WorkingDirectory=$ROOT
-Environment=HOME=/home/$PI_USER
-Environment=PI_MONITOR_SKIP_SIGIL=1
-Environment=PI_RECOVERY_MODE=1
-EOF
-
-systemctl daemon-reload
-systemctl enable pi-ambient-synth-midi.service pi-ambient-synth-monitor.service
-systemctl restart pi-ambient-synth-midi.service pi-ambient-synth-monitor.service
-
-echo "==> PiSugar reseed button (if pisugar-server installed)..."
-bash "$ROOT/scripts/setup_recovery_pisugar_button.sh" || true
-
-sleep 2
-echo ""
-echo "=============================================="
-echo " Recovery install complete"
-echo "=============================================="
-systemctl --no-pager is-active pi-ambient-synth-midi.service pi-ambient-synth-monitor.service || true
-echo ""
-echo "Next:"
-echo "  sudo reboot   # recommended once"
-echo "  ./scripts/recovery_validation.sh"
-echo "  ./scripts/start_recovery_synth.sh"
-echo ""
-echo "Optional manual start: ./scripts/start_recovery_synth.sh"
+echo "Recovery services installed. Run ./scripts/recovery_validation.sh once the KeyStep is connected."

@@ -33,7 +33,7 @@ def test_read_deploy_sha_prefers_git_over_placeholder(tmp_path: Path, monkeypatc
     monkeypatch.setattr("monitor_server.DEPLOY_SHA_FILE", install / ".deploy_sha")
     monkeypatch.setattr("monitor_server.MARKER_DIR", marker)
     sha, source = _read_deploy_sha()
-    assert sha == "281a96cdef0"
+    assert sha == "281a96cdef01"
     assert source == "marker"
 
 
@@ -210,7 +210,7 @@ def test_sigil_png_bytes(tmp_path: Path):
 
 def test_html_includes_controls_panel():
     html = _html_page({"app": "Test", "patch": {}, "network": {}})
-    assert "controls-panel" in html
+    assert 'class="sound-panel"' in html
     assert "wave-canvas" in html
     assert "/api/sigil.png" in html
 

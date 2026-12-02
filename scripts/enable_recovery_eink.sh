@@ -14,7 +14,12 @@ if [[ "$(uname -s)" != "Linux" ]]; then
   exit 1
 fi
 
-PI_USER="$(pi_install_user)"
+PI_USER="$(cat /etc/pi-ambient-synth/reseed-user 2>/dev/null || pi_install_user)"
+CONFIG=/etc/pi-ambient-synth/recovery.yaml
+if [[ ! -f "$CONFIG" ]]; then
+  echo "Run ./scripts/install_recovery_mode.sh first." >&2
+  exit 1
+fi
 PY="$ROOT/.venv/bin/python"
 
 if [[ "$(id -u)" -ne 0 ]]; then
@@ -55,27 +60,24 @@ if [[ -x "$PY" ]]; then
 fi
 
 echo "==> Config: e-ink on (250x122 PNG, no sigils)..."
-sudo -u "$PI_USER" env HOME="/home/$PI_USER" "$PY" -c "
+"$PY" - "$CONFIG" <<'PYCONFIG'
 from pathlib import Path
+import sys
 import yaml
-p = Path('$ROOT/config/default.yaml')
-data = yaml.safe_load(p.read_text())
-e = data.setdefault('eink', {})
-e['enabled'] = True
-e['update_on_reseed'] = True
-e['skip_numpy_sigil'] = True
-e['show_playing_note'] = False
-e['width'] = 250
-e['height'] = 122
-e['status_image_path'] = '/var/lib/pi-ambient-synth/eink-status.png'
-p.write_text(yaml.dump(data, default_flow_style=False, sort_keys=False))
-"
+
+p = Path(sys.argv[1])
+data = yaml.safe_load(p.read_text()) or {}
+data.setdefault("eink", {}).update(enabled=True, update_on_reseed=True)
+tmp = p.with_suffix(".tmp")
+tmp.write_text(yaml.safe_dump(data, sort_keys=False))
+tmp.replace(p)
+PYCONFIG
 
 mkdir -p /etc/pi-ambient-synth /var/lib/pi-ambient-synth
 cp "$ROOT/deploy/pi-eink.env" /etc/pi-ambient-synth/eink.env
 chown root:root /etc/pi-ambient-synth/eink.env
 chmod 644 /etc/pi-ambient-synth/eink.env
-chown "$PI_USER:$PI_USER" /var/lib/pi-ambient-synth
+chown "$PI_USER:$(id -gn "$PI_USER")" /var/lib/pi-ambient-synth
 
 echo "==> Stop legacy queue-based e-ink holders..."
 bash "$ROOT/scripts/eink_stop_competing_services.sh" 2>/dev/null || true
@@ -85,7 +87,7 @@ pkill -f pi_eink_waveshare 2>/dev/null || true
 sleep 2
 
 echo "==> Boot status PNG..."
-sudo -u "$PI_USER" env HOME="/home/$PI_USER" PYTHONPATH="$ROOT/src" "$PY" -c "
+sudo -Hu "$PI_USER" env PI_AMBIENT_CONFIG="$CONFIG" PYTHONPATH="$ROOT/src" "$PY" -c "
 from config_loader import load_config
 from eink_status_png import write_status_png
 write_status_png(load_config(), phase='boot', title='Pi Ambient Synth', subtitle='Audio ready', detail='')
@@ -94,7 +96,17 @@ print('    wrote /var/lib/pi-ambient-synth/eink-status.png')
 
 echo "==> systemd: pi-ambient-synth-eink.service (root, stock driver)..."
 systemctl unmask pi-ambient-synth-eink.service 2>/dev/null || true
+install -D -m 0644 "$ROOT/scripts/pi_eink_waveshare213v4.py" \
+  /usr/local/libexec/pi-ambient-synth/scripts/pi_eink_waveshare213v4.py
+install -D -m 0644 "$ROOT/src/eink_status.py" /usr/local/libexec/pi-ambient-synth/src/eink_status.py
 cp "$ROOT/systemd/pi-ambient-synth-eink.service" /etc/systemd/system/
+install -d /etc/systemd/system/pi-ambient-synth-eink.service.d
+cat >/etc/systemd/system/pi-ambient-synth-eink.service.d/recovery.conf <<'UNIT'
+[Service]
+WorkingDirectory=/usr/local/libexec/pi-ambient-synth
+ExecStart=
+ExecStart=/usr/bin/python3 /usr/local/libexec/pi-ambient-synth/scripts/pi_eink_waveshare213v4.py
+UNIT
 systemctl daemon-reload
 systemctl enable pi-ambient-synth-eink.service
 systemctl restart pi-ambient-synth-eink.service

@@ -29,8 +29,6 @@ recovery_disable_legacy_units() {
   )
 
   echo "==> Stopping legacy audio / provisioning / e-ink..."
-  pkill -9 -x jackd scsynth sclang fluidsynth 2>/dev/null || true
-  pkill -f ghostroll 2>/dev/null || true
 
   for u in "${exact[@]}"; do
     systemctl stop "$u" 2>/dev/null || true

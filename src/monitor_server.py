@@ -44,7 +44,7 @@ EINK_LOG_CANDIDATES = (
     Path("/boot/firmware/pi-ambient-synth/boot-logs/eink.log"),
     Path("/boot/pi-ambient-synth/boot-logs/eink.log"),
 )
-DEPLOY_SHA_FILE = Path("/home/pi/pi-ambient-synth/.deploy_sha")
+DEPLOY_SHA_FILE = install_root() / ".deploy_sha"
 DEPLOY_SHA_PLACEHOLDERS = frozenset({"", "boot", "boot-sd", "latest"})
 NETWORK_FILE = Path("/var/lib/pi-ambient-synth/network.json")
 MARKER_DIR = Path("/var/lib/pi-ambient-synth")

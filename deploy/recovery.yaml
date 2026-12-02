@@ -1,0 +1,11 @@
+fluidsynth:
+  alsa_device: "plughw:CARD=Headphones,DEV=0"
+eink:
+  enabled: false
+  update_on_reseed: false
+pisugar:
+  enabled: true
+  reseed_on_button: true
+  show_on_display: false
+monitor:
+  host: 127.0.0.1

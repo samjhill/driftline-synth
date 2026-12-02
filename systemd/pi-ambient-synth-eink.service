@@ -1,6 +1,6 @@
 [Unit]
 Description=Pi Ambient Synth e-ink (Waveshare 2.13 V4, ingest-style PNG watch)
-After=multi-user.target pi-ambient-synth-midi.service
+After=pi-ambient-synth-midi.service
 Wants=pi-ambient-synth-midi.service
 
 [Service]

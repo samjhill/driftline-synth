@@ -42,6 +42,12 @@ You only touch the KeyStep. The Pi is meant to stay out of the way.
 
 ## First-time setup
 
+For the Pi, USB MIDI keyboard, and physical patch button, start with the
+[headless recovery install](RECOVERY.md). It runs FluidSynth directly through
+ALSA and starts automatically at boot. The e-ink display and monitor are optional.
+
+### Earlier SD card workflow
+
 ### Easiest path (Mac + microSD card)
 
 1. Flash Raspberry Pi OS onto the card (or use a card that already boots).

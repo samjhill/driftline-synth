@@ -1,9 +1,12 @@
-# Recovery mode — FluidSynth + MIDI + monitor only (no SC/JACK/e-ink).
+# Recovery mode — FluidSynth and MIDI; build tools cover Pi OS without RtMidi wheels.
 fluidsynth
 fluid-soundfont-gm
 python3-venv
-python3-pip
-python3-yaml
+python3-dev
+build-essential
+pkg-config
+libasound2-dev
 alsa-utils
 netcat-openbsd
 git
+wget

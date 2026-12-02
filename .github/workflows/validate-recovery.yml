@@ -1,0 +1,15 @@
+name: Validate recovery synth
+
+on: [push, pull_request]
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements-recovery.txt pytest Pillow numpy
+      - run: python -m pytest tests -q
+      - run: git ls-files -z '*.sh' | xargs -0 -n1 bash -n

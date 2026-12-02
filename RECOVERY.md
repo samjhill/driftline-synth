@@ -1,19 +1,12 @@
-# Recovery mode
+# Fresh install for the headless synth
 
-Restore a **stable musical instrument** after factory/autobringup experiments.
+The recovery install boots into FluidSynth with a USB MIDI keyboard. A PiSugar single tap requests a new patch once Power Manager is installed. E-ink and the web monitor are off by default.
 
-**In scope:** FluidSynth → headphones, KeyStep MIDI, web monitor, reseed (monitor, KeyStep, **PiSugar button**), **e-ink (optional add-on)**.  
-**Out of scope:** autobringup, cloud-init SD prep, Mac offline rootfs surgery, SuperCollider, JACK, GhostRoll.
+## Install on the Pi
 
-## Fresh install (manual)
+1. Flash Raspberry Pi OS Lite with Raspberry Pi Imager. Set your own username and enable SSH for setup. Connect the KeyStep with a data cable and connect headphones or speakers to the Pi's audio output.
+2. Boot and SSH in as the account you created. Install Git if needed, then get the project and run the recovery installer from that account.
 
-1. Flash **Raspberry Pi OS Lite** with Raspberry Pi Imager (enable SSH, set user e.g. `sam`, WiFi optional).
-2. Boot the Pi. Wait for SSH.
-3. On your laptop:
-   ```bash
-   ssh sam@raspberrypi.local
-   ```
-4. On the Pi:
    ```bash
    sudo apt-get update
    sudo apt-get install -y git
@@ -21,110 +14,42 @@ Restore a **stable musical instrument** after factory/autobringup experiments.
    cd ~/pi-ambient-synth
    ./scripts/install_recovery_mode.sh
    ```
-5. Reboot (recommended):
+
+3. Install and register the PiSugar button if you have that board. Select the model printed on your board when the package asks.
+
    ```bash
-   sudo reboot
+   ./scripts/install_pisugar_server.sh
+   ./scripts/setup_recovery_pisugar_button.sh
    ```
-6. SSH back in and validate:
+
+4. Reboot, reconnect over SSH, and run the checks.
+
    ```bash
    cd ~/pi-ambient-synth
    ./scripts/recovery_validation.sh
    ```
 
-Expected last line: **`RECOVERY_OK`**
+   Use `./scripts/recovery_validation.sh --without-pisugar` for a keyboard-only build. `RECOVERY_CHECKS_OK` confirms that the live service started FluidSynth, opened a MIDI input, and registered the button when required.
 
-## Daily use
+## Verify the instrument by ear
 
-```bash
-cd ~/pi-ambient-synth
-./scripts/start_recovery_synth.sh
-```
+1. Cold boot with the KeyStep connected and play a few notes.
+2. Unplug USB while holding a note. The sound should stop. Reconnect, wait a second, and play again.
+3. Tap the PiSugar button once and play again. Try a few taps if two patches happen to use the same GM instrument.
+4. Boot with the KeyStep disconnected. Connect it and play without restarting the service.
 
-- **Monitor:** `http://<pi-ip>:8080/` (or `http://raspberrypi.local:8080/`)
-- **Audio:** KeyStep → `pi-ambient-synth-midi` → FluidSynth → `plughw:0,0` → headphones
-- **Reseed:** PiSugar **single tap** (if Power Manager installed), KeyStep gestures (`docs/keystep_reseed.md`), or monitor **New patch**
+The audio service starts automatically. In normal use you can power on and go straight to the keyboard.
 
-## PiSugar button (optional)
+## Troubleshooting
 
-Recovery keeps **e-ink off** but wires the PiSugar physical button to randomize the patch (same as monitor reseed).
+- **No audio.** Run `aplay -l` and check `journalctl -u pi-ambient-synth-midi -b --no-pager`. The recovery profile uses `plughw:CARD=Headphones,DEV=0` for built-in analog audio. For a USB interface or a Pi without an analog jack, set `fluidsynth.alsa_device` in `/etc/pi-ambient-synth/recovery.yaml` to the ALSA card and device shown by `aplay -l`. Restart with `./scripts/start_recovery_synth.sh`.
+- **Keyboard missing.** Check the USB data cable and run `./scripts/list_midi_devices.py` with the project venv active. Watch the bridge log with `journalctl -u pi-ambient-synth-midi -f`.
+- **PiSugar button missing.** Check `systemctl status pisugar-server` and the selected board model. Re-run `./scripts/setup_recovery_pisugar_button.sh` after changing the Power Manager configuration.
 
-1. Install [PiSugar Power Manager](https://docs.pisugar.com/docs/product-wiki/battery/pisugar-power-manager) on the Pi:
-   ```bash
-   cd ~/pi-ambient-synth
-   ./scripts/install_pisugar_server.sh
-   ```
-   Pick **PiSugar 2 Pro / 2 Plus** (or your board) when `dpkg-reconfigure` prompts.
+## Optional additions
 
-2. Register the button (after model detect if battery reads `I2C not connected`):
-   ```bash
-   sudo ./scripts/detect_pisugar_model.sh   # if button still dead after install
-   ./scripts/setup_recovery_pisugar_button.sh
-   ```
+Re-run the installer with `--with-monitor` to enable the monitor on the Pi's loopback interface. Forward the port with `ssh -L 8080:127.0.0.1:8080 <user>@<pi-host>` and open `http://127.0.0.1:8080/` on your computer.
 
-3. Test: single tap on the PiSugar button — you should hear a new GM program within a second or two. Debug:
-   ```bash
-   journalctl -u pi-ambient-synth-midi -f
-   echo "get button_shell single" | nc -U /tmp/pisugar-server.sock
-   ```
+Once the instrument passes the hardware checks, the Waveshare 2.13-inch V4 display can be enabled with `sudo ./scripts/enable_recovery_eink.sh`. Run `./scripts/validate_recovery_eink.sh` for that configuration.
 
-Re-run `./scripts/start_recovery_synth.sh` after reboot; it re-registers the button if `pisugar-server` is active.
-
-## E-ink display (optional add-on)
-
-Uses the **ingest / GhostRoll known-good pattern**: render a **250×122 PNG**, `pi_eink_waveshare213v4.py` watches it and drives the panel with **stock `waveshare-epd`** (root, no lgpio queue).
-
-```bash
-cd ~/pi-ambient-synth
-sudo ./scripts/enable_recovery_eink.sh
-./scripts/validate_recovery_eink.sh
-```
-
-Reseed and monitor updates write `/var/lib/pi-ambient-synth/eink-status.png`; the e-ink service picks up changes within ~2s.
-
-Debug: `journalctl -u pi-ambient-synth-eink -f`
-
-## What gets installed
-
-| Component | Unit / script |
-|-----------|----------------|
-| MIDI + FluidSynth + reseed | `pi-ambient-synth-midi.service` |
-| Web monitor | `pi-ambient-synth-monitor.service` |
-
-**Not** enabled: `pi-ambient-synth.service` (main controller / e-ink path), autobringup, firstboot, e-ink, SuperCollider, Flues, JACK.
-
-## Prove audio without KeyStep
-
-```bash
-./scripts/fluidsynth_headphone_demo.sh
-```
-
-You should hear a short chord in the headphones.
-
-## If validation fails
-
-```bash
-journalctl -u pi-ambient-synth-midi -b --no-pager | tail -40
-journalctl -u pi-ambient-synth-monitor -b --no-pager | tail -20
-./scripts/list_midi_devices.py
-```
-
-| `FAILED_STAGE` | Likely fix |
-|----------------|------------|
-| `midi_unit_not_active` | `sudo systemctl restart pi-ambient-synth-midi` |
-| `alsa_plughw_open` | `sudo ./scripts/setup_pi_audio.sh`; check headphone jack |
-| `monitor_http` | `sudo systemctl restart pi-ambient-synth-monitor` |
-| `midi_not_fluidsynth_backend` | Re-run `./scripts/install_recovery_mode.sh` |
-
-## Re-run recovery install
-
-Safe to run again on the same SD:
-
-```bash
-./scripts/install_recovery_mode.sh
-```
-
-It masks legacy units and rewrites recovery systemd drop-ins.
-
-## Philosophy
-
-The **synth** is the product. Unattended SD imaging and e-ink can return after this path is boringly reliable.
+The installer can be re-run from the same checkout. It refreshes the recovery services and preserves local settings in `/etc/pi-ambient-synth/recovery.yaml`.

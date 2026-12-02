@@ -135,8 +135,9 @@ class MidiController:
             logger.error("MIDI port scan failed: %s", e)
             return []
 
-    def select_port(self) -> str | None:
-        names = self.list_inputs()
+    def select_port(self, names: list[str] | None = None) -> str | None:
+        if names is None:
+            names = self.list_inputs()
         if not names:
             logger.error("No MIDI input ports found")
             return None
@@ -147,7 +148,7 @@ class MidiController:
                 if keyword.lower() in name.lower():
                     logger.info("Selected MIDI input: %s", name)
                     return name
-        if self.fallback:
+        if self.fallback and names:
             for name in names:
                 if not self._is_midi_through(name):
                     logger.warning("Preferred device not found; using: %s", name)
@@ -169,22 +170,26 @@ class MidiController:
             return False
 
     def maybe_reconnect_preferred(self) -> bool:
-        """If stuck on Midi Through, switch when KeyStep/Arturia appears (USB hot-plug)."""
-        if self._port_name and not self._is_midi_through(self._port_name):
+        """Reconcile the open input with the current USB devices on the polling thread."""
+        names = [name for name in self.list_inputs() if not self._is_midi_through(name)]
+        if self._port_name in names:
             return False
-        name = self.select_port()
-        if not name or name == self._port_name or self._is_midi_through(name):
-            return False
-        logger.info("Hot-plug: switching MIDI input from %s to %s", self._port_name, name)
+        previous = self._port_name
+        if self._port is not None:
+            self._port.close()
+            self._port = None
+            self._port_name = None
+        name = self.select_port(names) if names else None
+        if name is None:
+            return previous is not None
         try:
-            if self._port:
-                self._port.close()
             self._port = mido.open_input(name)
             self._port_name = name
+            logger.info("MIDI input connected: %s", name)
             return True
         except Exception as e:
             logger.error("Hot-plug MIDI reconnect failed: %s", e)
-            return False
+            return previous is not None
 
     def _channel_ok(self, channel: int) -> bool:
         if self.channel_filter is None:
@@ -403,12 +408,13 @@ class MidiController:
                 logger.info("MMC sysex → %s", event)
             self._on_transport_pulse(event)
 
-    def start(self) -> None:
-        if not self._port:
+    def start(self, *, allow_disconnected: bool = False) -> None:
+        main_thread = os.environ.get("PI_MIDI_MAIN_THREAD", "").strip() in ("1", "true", "yes")
+        if not self._port and not (allow_disconnected and main_thread):
             raise RuntimeError("MIDI port not open")
         self._running = True
         # Pi: background rtmidi thread can SIGBUS; poll from main loop instead.
-        if os.environ.get("PI_MIDI_MAIN_THREAD", "").strip() in ("1", "true", "yes"):
+        if main_thread:
             logger.info("MIDI listener on %s (main-thread poll)", self._port_name)
             return
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -513,6 +519,8 @@ def save_midi_status(
         payload["state"] = "running"
     elif connected is False and listening is False:
         payload["state"] = "stopped"
+    if invocation_id := os.environ.get("INVOCATION_ID"):
+        payload["invocation_id"] = invocation_id
     try:
         marker_dir.mkdir(parents=True, exist_ok=True)
         path = marker_dir / "midi-status.json"

@@ -11,12 +11,14 @@ def test_prepare_boot_leaves_ambient_display_enabled():
     assert "systemctl stop pi-ambient" not in text
 
 
-def test_enable_boot_units_lists_systemd_services():
-    text = (ROOT / "scripts/eink_enable_boot_units.sh").read_text(encoding="utf-8")
-    assert "pi-ambient-synth-eink-prepare.service" in text
-    assert "pi-ambient-synth-eink-boot.service" in text
-    assert "pi-ambient-synth-boot-display.service" in text
-    assert "mask" in text
+def test_enable_boot_units_delegates_to_single_display_owner():
+    entrypoint = (ROOT / "scripts/eink_enable_boot_units.sh").read_text(encoding="utf-8")
+    assert 'exec bash "$ROOT/scripts/eink_install_systemd.sh"' in entrypoint
+    installer = (ROOT / "scripts/eink_install_systemd.sh").read_text(encoding="utf-8")
+    assert "systemctl enable pi-ambient-synth-eink.service" in installer
+    assert 'systemctl mask "$u"' in installer
+    assert "pi-ambient-synth-eink-prepare.service" in installer
+    assert "pi-ambient-synth-eink-boot.service" in installer
 
 
 def test_purge_default_skips_ambient_boot_disable():

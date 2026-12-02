@@ -94,7 +94,7 @@ class FluidSynthEngine:
             raise RuntimeError("fluidsynth binary not found — apt install fluidsynth")
         cmd = [
             "fluidsynth",
-            "-s",
+            "-n",
             "-a",
             "alsa",
             "-o",
@@ -109,19 +109,20 @@ class FluidSynthEngine:
             cmd,
             stdin=subprocess.PIPE,
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
             text=True,
             bufsize=1,
         )
         time.sleep(1.5)
-        if self._proc.poll() is not None:
-            err = (self._proc.stderr.read() if self._proc.stderr else "") or ""
-            raise RuntimeError(f"fluidsynth exited early: {err[:500]}")
+        self.check_running()
         logger.info(
             "FluidSynth started (stdin shell) sf2=%s alsa=%s",
             self._sf2,
             self._alsa_device,
         )
+
+    def check_running(self) -> None:
+        if self._proc is not None and (code := self._proc.poll()) is not None:
+            raise RuntimeError(f"FluidSynth subprocess exited with status {code}")
 
     def _shell(self, line: str) -> None:
         if self._proc is None or self._proc.stdin is None:
@@ -137,15 +138,16 @@ class FluidSynthEngine:
                 pass
             self._synth = None
         if self._proc is not None:
-            try:
-                self._shell("quit")
-            except Exception:
-                pass
-            self._proc.terminate()
-            try:
-                self._proc.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                self._proc.kill()
+            proc = self._proc
+            if proc.stdin is not None:
+                proc.stdin.close()
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
             self._proc = None
 
     def program_select(self, program: int, bank: int = 0) -> None:
@@ -182,6 +184,9 @@ class FluidSynthEngine:
 
     def all_notes_off(self) -> None:
         self.cc(123, 0)
+
+    def silence(self, channel: int) -> None:
+        self.cc(120, 0, channel)
 
     def demo_note(self, midi_note: int = 60, velocity: int = 100, hold_sec: float = 1.2) -> None:
         self.start()

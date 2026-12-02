@@ -153,6 +153,7 @@ def main() -> int:
     if mode_conf.is_file():
         audio_mode = mode_conf.read_text(encoding="utf-8")
     env_backend = os.environ.get("PI_MIDI_BACKEND", "").strip().lower()
+    recovery_mode = os.environ.get("PI_RECOVERY_MODE") == "1"
     fluidsynth_backend = env_backend == "fluidsynth" or (
         env_backend not in ("osc", "flues", "direct_keys")
         and "AUDIO_MODE=fluidsynth" in audio_mode
@@ -165,10 +166,8 @@ def main() -> int:
             "AUDIO_MODE=fluidsynth (MIDI → FluidSynth → ALSA %s)",
             config.get("fluidsynth", {}).get("alsa_device", "plughw:0,0"),
         )
-        _ensure_flues_disconnected(root)
-        subprocess.run(["pkill", "-x", "jackd"], check=False)
-        subprocess.run(["pkill", "-x", "scsynth"], check=False)
-        subprocess.run(["pkill", "-x", "sclang"], check=False)
+        if not recovery_mode:
+            _ensure_flues_disconnected(root)
     elif flues_backend:
         logger.info("AUDIO_MODE=flues (MIDI → Flues-Synth)")
     elif os.environ.get("PI_DIRECT_ALSA_KEYS", "").strip().lower() in ("1", "true", "yes"):
@@ -240,7 +239,7 @@ def main() -> int:
         nonlocal _jack_ticks
         if fs_engine is not None and velocity > 0:
             play_note = keystep_note(note, ch)
-            logger.info(
+            logger.debug(
                 "bridge → fluidsynth note_on midi=%s play=%s vel=%s ch=%s",
                 note,
                 play_note,
@@ -403,19 +402,24 @@ def main() -> int:
     midi.on_pitch_bend = on_pitch_bend
     midi.on_cc = on_cc
 
-    if not midi.open():
+    if recovery_mode:
+        midi.maybe_reconnect_preferred()
+    elif not midi.open():
         logger.error("No MIDI input — bridge exiting")
         save_midi_status(config, connected=False, port_name=None, listening=False)
         return 1
 
-    midi.start()
-    save_midi_status(
-        config,
-        connected=True,
-        port_name=midi.port_name,
-        listening=True,
-        state="running",
-    )
+    def publish_midi_status() -> None:
+        save_midi_status(
+            config,
+            connected=midi.is_open,
+            port_name=midi.port_name,
+            listening=midi.is_listening,
+            state="running" if midi.is_listening else "waiting_for_keyboard",
+        )
+
+    midi.start(allow_disconnected=recovery_mode)
+    publish_midi_status()
     if fluidsynth_backend:
         logger.info(
             "MIDI bridge FLUIDSYNTH on %s → %s (%s)",
@@ -477,7 +481,7 @@ def main() -> int:
 
     jack_every = 0
     flues_guard = 0
-    reconnect_tick = 0
+    next_device_check = time.monotonic() + 1
     jack_script = root / "scripts" / "ensure_jack_playback.sh"
     try:
         while _running:
@@ -492,10 +496,16 @@ def main() -> int:
                     connect_sh = root / "scripts" / "connect_midi_to_flues.sh"
                     if connect_sh.is_file():
                         subprocess.run(["bash", str(connect_sh)], check=False, timeout=8)
-            reconnect_tick += 1
-            if reconnect_tick >= 500:
-                reconnect_tick = 0
-                midi.maybe_reconnect_preferred()
+            if time.monotonic() >= next_device_check:
+                next_device_check = time.monotonic() + 1
+                if fs_engine is not None:
+                    fs_engine.check_running()
+                if os.environ.get("PI_MIDI_MAIN_THREAD") == "1":
+                    previous_port = midi.port_name
+                    if midi.maybe_reconnect_preferred():
+                        if fs_engine is not None and previous_port is not None:
+                            fs_engine.silence(0)
+                        publish_midi_status()
             midi.poll()
             if not flues_backend and fs_engine is None:
                 flues_guard += 1
@@ -515,8 +525,12 @@ def main() -> int:
                         )
             time.sleep(0.002)
     finally:
-        midi.stop()
-        save_midi_status(config, connected=False, port_name=None, listening=False)
+        try:
+            midi.stop()
+        finally:
+            if fs_engine is not None:
+                fs_engine.stop()
+            save_midi_status(config, connected=False, port_name=None, listening=False)
     return 0
 
 
