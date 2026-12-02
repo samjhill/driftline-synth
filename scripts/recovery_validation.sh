@@ -55,7 +55,7 @@ if not args.without_pisugar:
     print(f"OK: PiSugar {kind}-tap handler confirmed")
 PY
 
-for competing_unit in supercollider.service pi-flues-synth.service pi-ambient-autobringup.service pi-ambient-synth-eink.service; do
+for competing_unit in supercollider.service pi-flues-synth.service pi-ambient-autobringup.service; do
   if systemctl is-active --quiet "$competing_unit"; then
     fail "${competing_unit%.service}_still_active"
   fi

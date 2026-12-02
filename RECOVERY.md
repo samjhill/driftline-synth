@@ -50,6 +50,8 @@ The audio service starts automatically. In normal use you can power on and go st
 
 Re-run the installer with `--with-monitor` to enable the monitor on the Pi's loopback interface. Forward the port with `ssh -L 8080:127.0.0.1:8080 <user>@<pi-host>` and open `http://127.0.0.1:8080/` on your computer.
 
-Once the instrument passes the hardware checks, the Waveshare 2.13-inch V4 display can be enabled with `sudo ./scripts/enable_recovery_eink.sh`. Run `./scripts/validate_recovery_eink.sh` for that configuration.
+Once the instrument passes the hardware checks, power the Pi down and fit the Waveshare 2.13-inch black-and-white V4 HAT. Boot the Pi and run `sudo ./scripts/enable_recovery_eink.sh`. If SPI needs a reboot, run the same command again after boot. The display service starts at boot once the first refresh succeeds and updates the patch name and scale on reseed.
+
+Run `./scripts/validate_recovery_eink.sh` to verify the panel responded to a refresh in the current service run. Use `sudo systemctl disable --now pi-ambient-synth-eink` to turn off display updates while keeping the synth playing.
 
 The installer can be re-run from the same checkout. It refreshes the recovery services and preserves local settings in `/etc/pi-ambient-synth/recovery.yaml`.

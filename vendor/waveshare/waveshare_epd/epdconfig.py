@@ -55,7 +55,7 @@ class RaspberryPi:
         self._use_lgpio = False
         self._lgpio = None
         self._lgpio_chip = None
-        self._lgpio_out = {}
+        self._lgpio_out = set()
         self._lgpio_busy = None
         self.GPIO_RST_PIN = None
         self.GPIO_DC_PIN = None
@@ -76,22 +76,16 @@ class RaspberryPi:
             chip = lgpio.gpiochip_open(0)
             self._lgpio_chip = chip
             # CS (GPIO8) is driven by spidev CE0 — do not claim with lgpio.
-            self._lgpio_out[self.RST_PIN] = lgpio.gpio_claim_output(
-                chip, self.RST_PIN, lgpio.SET_PULL_NONE, 0
-            )
-            self._lgpio_out[self.DC_PIN] = lgpio.gpio_claim_output(
-                chip, self.DC_PIN, lgpio.SET_PULL_NONE, 0
-            )
-            self._lgpio_out[self.PWR_PIN] = lgpio.gpio_claim_output(
-                chip, self.PWR_PIN, lgpio.SET_PULL_NONE, 0
-            )
-            self._lgpio_busy = lgpio.gpio_claim_input(
-                chip, self.BUSY_PIN, lgpio.SET_PULL_NONE
-            )
+            for pin in (self.RST_PIN, self.DC_PIN, self.PWR_PIN):
+                lgpio.gpio_claim_output(chip, pin, level=0, lFlags=lgpio.SET_PULL_NONE)
+                self._lgpio_out.add(pin)
+            lgpio.gpio_claim_input(chip, self.BUSY_PIN, lFlags=lgpio.SET_PULL_NONE)
+            self._lgpio_busy = self.BUSY_PIN
             self._use_lgpio = True
             logger.debug("epdconfig: using lgpio for HAT pins")
         except Exception as exc:
             logger.debug("epdconfig: lgpio unavailable (%s), falling back to gpiozero", exc)
+            self._lgpio_release()
             import gpiozero
 
             self.GPIO_RST_PIN = gpiozero.LED(self.RST_PIN)
@@ -100,9 +94,8 @@ class RaspberryPi:
             self.GPIO_BUSY_PIN = gpiozero.Button(self.BUSY_PIN, pull_up=False)
 
     def _lgpio_write(self, pin, value):
-        handle = self._lgpio_out.get(pin)
-        if handle is not None:
-            self._lgpio.gpio_write(self._lgpio_chip, handle, 1 if value else 0)
+        if pin in self._lgpio_out:
+            self._lgpio.gpio_write(self._lgpio_chip, pin, 1 if value else 0)
 
     def digital_write(self, pin, value):
         if self._use_lgpio:
@@ -193,12 +186,12 @@ class RaspberryPi:
         return 0
 
     def _lgpio_release(self):
-        if not self._use_lgpio or self._lgpio is None or self._lgpio_chip is None:
+        if self._lgpio is None or self._lgpio_chip is None:
             return
         chip = self._lgpio_chip
-        for handle in list(self._lgpio_out.values()):
+        for pin in self._lgpio_out:
             try:
-                self._lgpio.gpio_free(chip, handle)
+                self._lgpio.gpio_free(chip, pin)
             except Exception:
                 pass
         self._lgpio_out.clear()
